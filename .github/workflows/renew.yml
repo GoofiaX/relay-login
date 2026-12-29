@@ -1,0 +1,50 @@
+# Goes to .github/workflows/renew.yml of the public relay-login repository, beside a copy of
+# scripts/site/write-ice-json.mjs. TURNIX_API_TOKEN is an Actions secret there; Pages takes its source from GitHub Actions.
+name: renew
+on:
+  schedule:
+    # Twice a day with a two-day login: three runs in a row may fail before players notice.
+    - cron: "17 3,15 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: renew
+  cancel-in-progress: false
+jobs:
+  renew:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch a login that expires
+        env:
+          TURNIX_API_TOKEN: ${{ secrets.TURNIX_API_TOKEN }}
+        run: node write-ice-json.mjs --out public/ice.json --hours 48
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - uses: actions/deploy-pages@v4
+  # Fails on purpose when most of the month is used, so that GitHub sends its owner an e-mail. The login above is out already.
+  usage:
+    needs: renew
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the month's relay traffic
+        env:
+          TURNIX_API_TOKEN: ${{ secrets.TURNIX_API_TOKEN }}
+        run: |
+          curl -sSf --max-time 20 -H "Authorization: Bearer $TURNIX_API_TOKEN" https://turnix.io/api/v1/usage/current > usage.json
+          jq -e '(.current_period_usage_gb|type)=="number" and (.limit_before_avarage_gb|type)=="number"' usage.json > /dev/null
+          jq -r '"Relay traffic this month: \(.current_period_usage_gb) of \(.limit_before_avarage_gb) GB"' usage.json | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -e '.current_period_usage_gb < 0.7 * .limit_before_avarage_gb' usage.json > /dev/null || { echo "::error::Over 70 % of the month's relay traffic is used"; exit 1; }
